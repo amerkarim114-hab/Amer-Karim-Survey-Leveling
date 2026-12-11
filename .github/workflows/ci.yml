@@ -1,0 +1,75 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        go: ["1.21", "1.22", "1.23"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ matrix.go }}
+      - name: Formatting
+        run: |
+          unformatted=$(gofmt -l .)
+          if [ -n "$unformatted" ]; then echo "$unformatted"; exit 1; fi
+      - name: Vet
+        run: go vet ./...
+      - name: Test
+        run: go test ./...
+      - name: CLI agrees with the textbook
+        run: |
+          go run ./cmd/level --start 100 --json \
+            --run "A:bs:1.500;B:is:1.800;C:is:2.100;D:fs:2.400,bs:1.200;E:is:1.000;F:fs:1.300" > out.json
+          python3 - <<'PY'
+          import json
+          d = json.load(open("out.json"))
+          assert d["status"] == "ok", d
+          assert d["arithmetic"] is True
+          assert abs(d["sum_bs"] - 2.7) < 1e-9, d["sum_bs"]
+          assert abs(d["sum_fs"] - 3.7) < 1e-9, d["sum_fs"]
+          assert abs(d["end_rl"] - 99.0) < 1e-9, d["end_rl"]
+          assert abs(d["misclose"] + 1.0) < 1e-9, d["misclose"]
+          levels = {r["Station"]: r["RL"] for r in d["rows"]}
+          assert abs(levels["D"] - 99.1) < 1e-9, levels
+          print("level book ok")
+          PY
+      - name: Closed loop closes
+        run: |
+          go run ./cmd/level --start 25 --close --json \
+            --run "BM:bs:1.400;1:is:1.900;2:fs:2.000,bs:1.100;3:is:2.200;BM:fs:1.520" > loop.json
+          python3 - <<'PY'
+          import json
+          d = json.load(open("loop.json"))
+          assert abs(d["misclose"]) < 1e-9, d["misclose"]
+          assert abs(d["end_rl"] - 25.0) < 1e-9
+          print("closed loop ok")
+          PY
+      - name: Bad input is rejected
+        run: |
+          if go run ./cmd/level --start 100 --run "A:is:1.0;B:fs:1.0"; then
+            echo "a run without a backsight was accepted"; exit 1
+          fi
+          if go run ./cmd/level --start 100 --run "A:bs:-1.0;B:fs:1.0"; then
+            echo "a negative reading was accepted"; exit 1
+          fi
+          echo "rejections ok"
+      - name: Demo data comes from the reducer
+        run: |
+          go run ./cmd/gendemo
+          python3 - <<'PY'
+          import json
+          d = json.load(open("demo_data.json"))
+          assert len(d["cases"]) == 4, len(d["cases"])
+          for c in d["cases"]:
+              assert c["result"]["Arithmetic"] is True, c["name"]
+          print("demo ok")
+          PY
